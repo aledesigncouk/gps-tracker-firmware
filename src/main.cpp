@@ -1,8 +1,4 @@
 #include <DFRobot_SIM808.h>
-#include <SoftwareSerial.h>
-
-#define PIN_TX 7
-#define PIN_RX 8
 
 #include "secrets.h"  // API_KEY, NOTIFY_PHONE_NUMBER, APN*, SERVER_*, API_PATH - gitignored, see secrets.h.example
 
@@ -13,8 +9,10 @@
 // breaks in the field and the detailed logs are needed again.
 #define DEBUG 0
 
-SoftwareSerial mySerial(PIN_RX, PIN_TX);  // RX, TX from Arduino's perspective
-DFRobot_SIM808 sim808(&mySerial);
+// Pro Micro (ATmega32u4): Serial is USB, so the hardware UART Serial1 is free
+// for the modem. Wiring: pin 1 (TX) -> SIM808 RXD, pin 0 (RX) -> SIM808 TXD.
+HardwareSerial &modemSerial = Serial1;
+DFRobot_SIM808 sim808(&modemSerial);
 
 // sized for the response only, not for high-volume data - this device just
 // POSTs a single point and prints whatever comes back for visibility
@@ -26,15 +24,15 @@ char http_buffer[128];
 // implementation since the DFRobot_SIM808 library's own helpers only return
 // true/false and hide the actual response text.
 void sendATRaw(const __FlashStringHelper *cmd, char *buf, size_t bufSize, unsigned long timeoutMs = 5000) {
-  while (mySerial.available()) mySerial.read();
-  mySerial.print(cmd);
-  mySerial.print("\r\n");
+  while (modemSerial.available()) modemSerial.read();
+  modemSerial.print(cmd);
+  modemSerial.print("\r\n");
 
   size_t len = 0;
   unsigned long start = millis();
   while (millis() - start < timeoutMs && len < bufSize - 1) {
-    while (mySerial.available() && len < bufSize - 1) {
-      buf[len++] = mySerial.read();
+    while (modemSerial.available() && len < bufSize - 1) {
+      buf[len++] = modemSerial.read();
       start = millis();
     }
   }
@@ -90,9 +88,10 @@ bool parseCGNSINF(char *buf, GNSSFix *fix) {
 
   float parsedLat = atof(lat);
   float parsedLon = atof(lon);
-  // SoftwareSerial occasionally drops/corrupts bytes mid-response (worse right
-  // after GSM transmit bursts); a corrupted read can still parse as *some*
-  // float, so sanity-check the range instead of trusting whatever atof() gives.
+  // A corrupted read (originally from SoftwareSerial dropping bytes; less
+  // likely on the hardware UART but still possible, e.g. a brownout during a
+  // GSM transmit burst) can still parse as *some* float, so sanity-check the
+  // range instead of trusting whatever atof() gives.
   if (parsedLat < -90 || parsedLat > 90 || parsedLon < -180 || parsedLon > 180) return false;
 
   strncpy(fix->utcDateTime, utcTime, sizeof(fix->utcDateTime) - 1);
@@ -112,9 +111,9 @@ void silenceLeftoverGPSStream() {
   // and forces a cold start next time it's turned back on, throwing away
   // any satellite lock across every re-upload during testing. Streaming
   // alone is enough to quiet the UART for init()/join()/connect() below.
-  mySerial.print(F("AT+CGNSTST=0\r\n"));
+  modemSerial.print(F("AT+CGNSTST=0\r\n"));
   delay(500);
-  while (mySerial.available()) mySerial.read();
+  while (modemSerial.available()) modemSerial.read();
 }
 
 void initModem() {
@@ -163,15 +162,19 @@ void connectServer() {
 void powerOnGPS() {
   // power the GNSS engine only - streaming (AT+CGNSTST) is deliberately left
   // off, we poll AT+CGNSINF for fixes instead (see parseCGNSINF)
-  mySerial.print(F("AT+CGNSPWR=1\r\n"));
+  modemSerial.print(F("AT+CGNSPWR=1\r\n"));
   delay(2000);
-  while (mySerial.available()) mySerial.read();
+  while (modemSerial.available()) modemSerial.read();
   Serial.println("GPS power success");
 }
 
 void setup() {
-  mySerial.begin(9600);
+  modemSerial.begin(9600);
   Serial.begin(9600);
+  // USB serial on the 32u4 only exists once the host opens the port; wait
+  // briefly so boot messages aren't lost, but don't block when running
+  // without a computer attached.
+  while (!Serial && millis() < 3000) {}
 
   silenceLeftoverGPSStream();
   initModem();

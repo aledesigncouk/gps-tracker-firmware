@@ -1,16 +1,18 @@
 # Arduino GPS Online Tracker
 
-A GPS tracker built on the SIM808 GPS/GPRS/GSM module and an Arduino Nano
-(ATmega328), which acquires its position over GPS and reports it to a
+A GPS tracker built on the SIM808 GPS/GPRS/GSM module and a SparkFun Pro Micro
+(ATmega32u4), which acquires its position over GPS and reports it to a
 backend server over the cellular network in near real time. It can also
 send an SMS notification once tracking is confirmed live.
 
 ## Hardware
 
-- Arduino Nano (or any ATmega328 board - `platformio.ini` targets `board = uno`)
-- SIM808 GPS/GPRS/GSM module, wired to the Arduino over `SoftwareSerial`:
-  - Arduino pin 10 -> SIM808 RX
-  - Arduino pin 11 -> SIM808 TX
+- SparkFun Pro Micro 5V/16MHz (ATmega32u4 - `platformio.ini` targets `board = sparkfun_promicro16`)
+- SIM808 GPS/GPRS/GSM module, wired to the Pro Micro's hardware UART
+  (`Serial1`; USB `Serial` stays free for logging):
+  - Pro Micro pin 1 (TX) -> SIM808 RXD
+  - Pro Micro pin 0 (RX) -> SIM808 TXD
+  - GND -> GND
 - A GSM antenna (for network/SMS) and a separate active GPS antenna (3-5V bias)
 - A SIM card with an active data plan
 - A power supply capable of the SIM808's current spikes (up to ~2A) - a
