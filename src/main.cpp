@@ -125,14 +125,28 @@ void initModem() {
   Serial.println("Sim808 OK");
 }
 
+// Bypasses DFRobot_SIM808::join() and drives the AT+CSTT/CIICR/CIFSR
+// sequence directly. join() hard-codes a 5s timeout on AT+CIICR (the actual
+// PDP context activation step), but per the SIMCom AT command manual that
+// step can legitimately take up to 85s - so join() was reporting "join
+// error" purely from giving up too early, not from signal or credit.
 void connectGPRS() {
-  while (!sim808.join(F(APN), F(APN_USER), F(APN_PASS))) {
+  char buf[48];
+  while (true) {
+    // Clears any half-open PDP context from a previous failed attempt -
+    // without this, AT+CSTT below can itself return ERROR on retry.
+    sendATRaw(F("AT+CIPSHUT"), buf, sizeof(buf), 5000);
+    sendATRaw(F("AT+CSTT=\"" APN "\",\"" APN_USER "\",\"" APN_PASS "\""), buf, sizeof(buf), 5000);
+    sendATRaw(F("AT+CIICR"), buf, sizeof(buf), 60000);
+    if (strstr(buf, "OK")) break;
+
     int signalStrength;
     sim808.getSignalStrength(&signalStrength);
     Serial.print("GPRS join error, signal (AT+CSQ raw, 0-31, 99=unknown): ");
     Serial.println(signalStrength);
     delay(1000);
   }
+  sendATRaw(F("AT+CIFSR"), buf, sizeof(buf), 5000);
   Serial.println("GPRS OK");
 }
 
