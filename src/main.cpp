@@ -1,8 +1,8 @@
 #include <DFRobot_SIM808.h>
 #include <SoftwareSerial.h>
 
-#define PIN_TX 10
-#define PIN_RX 11
+#define PIN_TX 7
+#define PIN_RX 8
 
 #include "secrets.h"  // API_KEY, NOTIFY_PHONE_NUMBER, APN*, SERVER_*, API_PATH - gitignored, see secrets.h.example
 
