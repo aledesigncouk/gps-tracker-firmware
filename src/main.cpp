@@ -23,6 +23,19 @@ char http_buffer[128];
 // (repeated clean AT+CGNSINF reads), reused here instead of a second one-off
 // implementation since the DFRobot_SIM808 library's own helpers only return
 // true/false and hide the actual response text.
+//
+// Returns as soon as the reply ends in a final result code ("OK" - which also
+// covers "SHUT OK" - or "ERROR"); timeoutMs is only the upper bound for a
+// modem that never answers. Previously the timer restarted on every byte, so
+// each call always sat through the full timeout *after* the reply arrived -
+// ~75s of dead time during boot (60s of it on AT+CIICR) and 3s per GPS poll.
+// Commands with no final result code (AT+CIFSR replies with a bare IP) just
+// run to the timeout, so give those a short one.
+static bool endsWith(const char *s, size_t len, const char *suffix) {
+  size_t n = strlen(suffix);
+  return len >= n && memcmp(s + len - n, suffix, n) == 0;
+}
+
 void sendATRaw(const __FlashStringHelper *cmd, char *buf, size_t bufSize, unsigned long timeoutMs = 5000) {
   while (modemSerial.available()) modemSerial.read();
   modemSerial.print(cmd);
@@ -31,10 +44,9 @@ void sendATRaw(const __FlashStringHelper *cmd, char *buf, size_t bufSize, unsign
   size_t len = 0;
   unsigned long start = millis();
   while (millis() - start < timeoutMs && len < bufSize - 1) {
-    while (modemSerial.available() && len < bufSize - 1) {
-      buf[len++] = modemSerial.read();
-      start = millis();
-    }
+    if (!modemSerial.available()) continue;
+    buf[len++] = modemSerial.read();
+    if (endsWith(buf, len, "OK\r\n") || endsWith(buf, len, "ERROR\r\n")) break;
   }
   buf[len] = '\0';
 
@@ -145,7 +157,7 @@ void connectGPRS() {
     Serial.println(signalStrength);
     delay(1000);
   }
-  sendATRaw(F("AT+CIFSR"), buf, sizeof(buf), 5000);
+  sendATRaw(F("AT+CIFSR"), buf, sizeof(buf), 1000);  // bare IP reply, no OK - runs to timeout
   Serial.println("GPRS OK");
 }
 
@@ -162,10 +174,9 @@ void connectServer() {
 void powerOnGPS() {
   // power the GNSS engine only - streaming (AT+CGNSTST) is deliberately left
   // off, we poll AT+CGNSINF for fixes instead (see parseCGNSINF)
-  modemSerial.print(F("AT+CGNSPWR=1\r\n"));
-  delay(2000);
-  while (modemSerial.available()) modemSerial.read();
-  Serial.println("GPS power success");
+  char buf[32];
+  sendATRaw(F("AT+CGNSPWR=1"), buf, sizeof(buf), 2000);
+  Serial.println(strstr(buf, "OK") ? "GPS power success" : "GPS power error (no OK)");
 }
 
 void setup() {
@@ -178,9 +189,14 @@ void setup() {
 
   silenceLeftoverGPSStream();
   initModem();
+  // GPS goes on before the network so satellite acquisition (the slow part
+  // of time-to-first-fix) overlaps with GPRS/TCP setup instead of starting
+  // after it. Safe now that streaming is forced off above and fixes are
+  // polled: the original "GPS last" ordering (SIM808_DEBUGGING.md #2) only
+  // existed because NMEA streaming was flooding the AT replies.
+  powerOnGPS();
   connectGPRS();
   connectServer();
-  powerOnGPS();
 }
 
 //************* loop() steps *************
