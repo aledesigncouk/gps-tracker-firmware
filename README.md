@@ -13,6 +13,12 @@ send an SMS notification once tracking is confirmed live.
   - Pro Micro pin 1 (TX) -> SIM808 RXD
   - Pro Micro pin 0 (RX) -> SIM808 TXD
   - GND -> GND
+- Two status LEDs, each wired pin -> 1k-2.2kΩ resistor -> LED anode, cathode -> GND:
+
+  | LED | Pin | Off | Blinking | Solid |
+  |---|---|---|---|---|
+  | SIM | 10 | modem not answering | connecting / reconnecting | GPRS + server connected |
+  | GPS | 9 | GPS not powered | searching for fix | fix acquired |
 - A GSM antenna (for network/SMS) and a separate active GPS antenna (3-5V bias)
 - A SIM card with an active data plan
 - A power supply capable of the SIM808's current spikes (up to ~2A) - a

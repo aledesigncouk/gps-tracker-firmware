@@ -14,6 +14,44 @@
 HardwareSerial &modemSerial = Serial1;
 DFRobot_SIM808 sim808(&modemSerial);
 
+//************* status LEDs *************
+// Wiring: pin -> 220k resistor -> LED anode, cathode -> GND.
+//   SIM: off = modem not answering, blink = connecting, solid = GPRS+server up
+//   GPS: off = GNSS not powered,    blink = searching,  solid = fix
+#define LED_GPS_PIN 9
+#define LED_SIM_PIN 10
+
+enum LedState : uint8_t { LED_OFF, LED_BLINK, LED_ON };
+volatile LedState gpsLed = LED_OFF;
+volatile LedState simLed = LED_OFF;
+
+// Driven from a Timer3 interrupt rather than loop(): setup() blocks for long
+// stretches (init retries, up to 60s on AT+CIICR, connect retries), and the
+// LEDs need to keep blinking through all of it. Timer3 is otherwise unused
+// here (millis() is on Timer0; only tone() would clash).
+static void writeLed(uint8_t pin, LedState state, bool phase) {
+  digitalWrite(pin, state == LED_ON || (state == LED_BLINK && phase) ? HIGH : LOW);
+}
+
+ISR(TIMER3_COMPA_vect) {
+  static bool phase = false;
+  phase = !phase;
+  writeLed(LED_GPS_PIN, gpsLed, phase);
+  writeLed(LED_SIM_PIN, simLed, phase);
+}
+
+void initStatusLeds() {
+  pinMode(LED_GPS_PIN, OUTPUT);
+  pinMode(LED_SIM_PIN, OUTPUT);
+  noInterrupts();
+  TCCR3A = 0;
+  TCCR3B = _BV(WGM32) | _BV(CS32);  // CTC mode, clk/256
+  OCR3A = 15624;                     // 16MHz / 256 / 15625 = 4Hz tick -> 2Hz blink
+  TCNT3 = 0;
+  TIMSK3 = _BV(OCIE3A);
+  interrupts();
+}
+
 // sized for the response only, not for high-volume data - this device just
 // POSTs a single point and prints whatever comes back for visibility
 char http_buffer[128];
@@ -134,6 +172,7 @@ void initModem() {
     Serial.print("Sim808 init error\r\n");
   }
   Serial.println("Sim808 OK");
+  simLed = LED_BLINK;  // modem alive, network not up yet
 }
 
 // Bypasses DFRobot_SIM808::join() and drives the AT+CSTT/CIICR/CIFSR
@@ -169,6 +208,7 @@ void connectServer() {
     delay(1000);
   }
   Serial.println("Server OK");
+  simLed = LED_ON;
 }
 
 void powerOnGPS() {
@@ -176,10 +216,13 @@ void powerOnGPS() {
   // off, we poll AT+CGNSINF for fixes instead (see parseCGNSINF)
   char buf[32];
   sendATRaw(F("AT+CGNSPWR=1"), buf, sizeof(buf), 2000);
-  Serial.println(strstr(buf, "OK") ? "GPS power success" : "GPS power error (no OK)");
+  bool ok = strstr(buf, "OK");
+  Serial.println(ok ? "GPS power success" : "GPS power error (no OK)");
+  if (ok) gpsLed = LED_BLINK;  // searching for fix
 }
 
 void setup() {
+  initStatusLeds();  // first, so the LEDs reflect state through every blocking step below
   modemSerial.begin(9600);
   Serial.begin(9600);
   // USB serial on the 32u4 only exists once the host opens the port; wait
@@ -243,8 +286,9 @@ void postFixToServer(const GNSSFix &fix) {
     // The socket only gets opened once, in connectServer() at boot; if the
     // server (or an idle timeout on the connection) closes it, every POST
     // after that fails the same way forever unless we reopen it here.
+    simLed = LED_BLINK;
     sim808.close();
-    connectServer();
+    connectServer();  // sets the LED back to solid once reconnected
   } else {
     http_buffer[ret] = '\0';
 #if DEBUG
@@ -271,7 +315,12 @@ void loop() {
   lastPoll = millis();
 
   static GNSSFix fix;
+  // Consecutive failed polls; the GPS LED only drops back to blinking after
+  // a few in a row so one corrupted AT+CGNSINF read doesn't make it flicker.
+  static uint8_t missedPolls = 0;
   if (pollGPSFix(&fix)) {
+    missedPolls = 0;
+    gpsLed = LED_ON;
 #if !DEBUG
     Serial.print("[GPS] Fix: ");
     Serial.print(fix.lat, 6);
@@ -295,6 +344,7 @@ void loop() {
 
     postFixToServer(fix);
   } else {
+    if (missedPolls < 3 && ++missedPolls == 3 && gpsLed == LED_ON) gpsLed = LED_BLINK;
 #if DEBUG
     Serial.println("[GPS] No fix yet, retrying...");
 #endif
